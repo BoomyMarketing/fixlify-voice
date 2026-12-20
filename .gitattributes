@@ -1,0 +1,4 @@
+*.py -text
+*.md text eol=lf
+*.cmd text eol=crlf
+SHA256SUMS text eol=lf
