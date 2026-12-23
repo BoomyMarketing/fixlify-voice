@@ -2,6 +2,9 @@
 import ctypes as C
 from ctypes import wintypes as W
 from contextlib import contextmanager
+import math
+from pathlib import Path
+import struct
 import os
 import subprocess
 import time
@@ -64,7 +67,9 @@ bind(u, "DestroyMenu", I, H)
 bind(u, "AppendMenuW", I, H, D, WP, S)
 bind(u, "TrackPopupMenu", I, H, D, I, I, I, H, H)
 bind(u, "GetCursorPos", I, C.POINTER(W.POINT))
-bind(u, "CreateIcon", H, H, I, I, C.c_ubyte, C.c_ubyte, H, H)
+bind(u, "CreateIconFromResourceEx", H, H, D, I, D, I, I, D)
+bind(u, "UpdateLayeredWindow", I, H, H, H, H, H, H, D, H, D)
+bind(g, "CreateDIBSection", H, H, H, D, C.POINTER(H), H, D)
 bind(u, "DestroyIcon", I, H)
 bind(u, "GetDC", H, H)
 bind(u, "ReleaseDC", I, H, H)
@@ -87,6 +92,10 @@ notify = bind(sh, "Shell_NotifyIconW", I, D, C.POINTER(Notify))
 TRAY, UPDATE, TIMER = 0x8001, 0x8002, 0x113
 WIDTH, HEIGHT = 238, 42
 KEY = 0xFF00FF
+SIZE, FRAMES = 78, 72
+FRAME_BYTES = SIZE * SIZE * 4
+WAVE = ((100, 222, 255), (130, 231, 255), (169, 236, 255), (219, 246, 255),
+        (255, 255, 255), (233, 218, 255), (221, 175, 255), (238, 157, 255), (255, 149, 215))
 
 
 def checked(value):
@@ -105,21 +114,37 @@ def singleton():
         k.CloseHandle(handle)
 
 
-def mic_icon(instance):
-    # Monochrome AND and XOR masks, black outline and white microphone.
-    pixels = {(x, y) for y in range(32) for x in range(32)
-              if ((x-15)**2 + (y-min(15, max(7, y)))**2 <= 16
-                  or 64 <= (x-15)**2 + (y-min(y, 15))**2 <= 100 and y >= 12
-                  or 14 <= x <= 16 and 24 <= y <= 28 or 9 <= x <= 21 and 27 <= y <= 28)}
-    rim = {(x+a,y+b) for x,y in pixels for a in (-1,0,1) for b in (-1,0,1)}
+def artwork():
+    data = Path(__file__).with_name("orb.dat").read_bytes()
+    split = 2 * FRAMES * FRAME_BYTES
+    if not data[split:].startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("Invalid orb artwork")
+    return memoryview(data)[:split], data[split:]
 
-    def mask(points, invert=False):
-        bits = bytearray(128)
-        for x,y in points:
-            bits[y*4 + x//8] |= 128 >> (x % 8)
-        return bytes(b ^ (255 if invert else 0) for b in bits)
 
-    return checked(u.CreateIcon(instance, 32, 32, 1, 1, mask(rim, True), mask(pixels)))
+def mic_icon(png):
+    return checked(u.CreateIconFromResourceEx(png, len(png), True, 0x30000, 32, 32, 0))
+
+
+def orb_frame(frames, now, wave, level):
+    # Packed premultiplied BGRA. Only the opaque center receives the RMS trace.
+    index = int(now * 25) % FRAMES
+    if level is None:
+        index += FRAMES
+    pixels = bytearray(frames[index*FRAME_BYTES:(index+1)*FRAME_BYTES])
+    if level is None:
+        return pixels
+    sample = math.sqrt(min(1., max(0., level)))
+    last = wave[-1]
+    wave.pop(0)
+    wave.append(last + (sample-last) * (.8 if sample > last else .48))
+    for i, (red, green, blue) in enumerate(WAVE):
+        half = 1 + round(wave[i] * 11)
+        line = bytes((blue, green, red, 255)) * 2
+        for y in range(39-half, 39+half):
+            offset = 4 * (y*SIZE + 22 + i*4)
+            pixels[offset:offset+8] = line
+    return pixels
 
 
 class Desktop:
@@ -127,11 +152,13 @@ class Desktop:
         self.home = home
         self.controller = None
         self.hwnd = self.pill = self.font = self.icon = None
+        self.orb = self.frames = None
         self.tray = None
         self.visible = False
         self.pending = ("Ready", False)
         self.label, self.error = self.pending
         self.deadline = 0
+        self.wave = [0.] * len(WAVE)
         self.instance = checked(k.GetModuleHandleW(None))
         self.callback = Proc(self._proc)
         self.created = checked(u.RegisterWindowMessageW("TaskbarCreated"))
@@ -145,10 +172,14 @@ class Desktop:
             return checked(u.CreateWindowExW(ex, NAME, NAME, 0x80000000,
                                              0, 0, WIDTH, HEIGHT, None, None, self.instance, None))
         self.hwnd = window(0x80)  # hidden tray and clipboard owner
-        self.pill = window(0x08000000 | 0x80000 | 0x80 | 0x20 | 8)
+        overlay = 0x08000000 | 0x80000 | 0x80 | 0x20 | 8
+        self.pill = window(overlay)
+        # Per-pixel alpha needs its own layered surface without a color key.
+        self.orb = window(overlay)
         checked(u.SetLayeredWindowAttributes(self.pill, KEY, 255, 1))
-        self.font = checked(g.CreateFontW(-17, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 4, 0, "Segoe UI"))
-        self.icon = mic_icon(self.instance)
+        self.font = checked(g.CreateFontW(-16, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 4, 0, "Segoe UI"))
+        self.frames, png = artwork()
+        self.icon = mic_icon(png)
         self.tray = Notify(C.sizeof(Notify), self.hwnd, 1, 7, TRAY, self.icon, NAME)
         self._add_tray()
 
@@ -165,7 +196,7 @@ class Desktop:
             u.DestroyIcon(self.icon)
         if self.font:
             g.DeleteObject(self.font)
-        for handle in (self.pill, self.hwnd):
+        for handle in (self.orb, self.pill, self.hwnd):
             if handle:
                 u.DestroyWindow(handle)
         u.UnregisterClassW(NAME, self.instance)
@@ -175,21 +206,53 @@ class Desktop:
         u.PostMessageW(self.hwnd, UPDATE, 0, 0)
 
     def _display(self):
-        self.label, self.error = self.pending
+        self._present(*self.pending)
+
+    def _present(self, label, error):
+        self.label, self.error = label, error
+        self.wave = [0.] * len(WAVE)
         live = self.label in ("Recording", "Transcribing")
         self.deadline = 0 if live else time.monotonic() + (3 if self.error else 1.1)
+        self.visible = True
+        checked(u.SetTimer(self.hwnd, 1, 40 if live else 100, None))
+        self._position(live)
+        self._draw()
+
+    def _position(self, live):
+        target, hidden = (self.orb, self.pill) if live else (self.pill, self.orb)
+        width, height = (SIZE, SIZE) if live else (WIDTH, HEIGHT)
+        u.ShowWindow(hidden, 0)
         rect = W.RECT()
         checked(u.SystemParametersInfoW(48, 0, C.byref(rect), 0))  # SPI_GETWORKAREA
-        checked(u.SetWindowPos(self.pill, -1, (rect.left+rect.right-WIDTH)//2,
-                               rect.bottom-HEIGHT-24, WIDTH, HEIGHT, 0x10 | 0x40))
-        self.visible = True
-        checked(u.SetTimer(self.hwnd, 1, 50 if live else 100, None))
-        self._draw()
+        checked(u.SetWindowPos(target, -1, (rect.left+rect.right-width)//2,
+                               rect.bottom-height-24, width, height, 0x10 | 0x40))
+
+    def _draw_orb(self):
+        level = self.controller.ring.level if self.label == "Recording" else None
+        pixels = orb_frame(self.frames, time.monotonic(), self.wave, level)
+        dc = checked(g.CreateCompatibleDC(None))
+        bitmap = old = None
+        try:
+            bits = H()
+            header = struct.pack("<IiiHHIIiiII", 40, SIZE, -SIZE, 1, 32, 0, 0, 0, 0, 0, 0)
+            bitmap = checked(g.CreateDIBSection(dc, header, 0, C.byref(bits), None, 0))
+            old = checked(g.SelectObject(dc, bitmap))
+            C.memmove(bits, (C.c_byte * FRAME_BYTES).from_buffer(pixels), FRAME_BYTES)
+            size, origin = W.SIZE(SIZE, SIZE), W.POINT()
+            blend = (W.BYTE * 4)(0, 0, 255, 1)  # AC_SRC_OVER, AC_SRC_ALPHA
+            checked(u.UpdateLayeredWindow(self.orb, None, None, C.byref(size), dc,
+                                          C.byref(origin), 0, C.byref(blend), 2))
+        finally:
+            if old:
+                g.SelectObject(dc, old)
+            if bitmap:
+                g.DeleteObject(bitmap)
+            g.DeleteDC(dc)
 
     def _draw(self):
         if self.deadline and time.monotonic() >= self.deadline:
             if self.label == "Busy" and self.controller.busy:
-                self.label, self.deadline = "Transcribing", 0
+                self._present("Transcribing", False)
                 return
             # A transient result can temporarily cover an ongoing outage.
             if not self.controller.hook.ready.is_set():
@@ -204,37 +267,16 @@ class Desktop:
             if self.label == outage:
                 return
             self.label, self.error = outage, True
+        if self.label in ('Recording', 'Transcribing'):
+            self._draw_orb()
+            return
         dst = checked(u.GetDC(self.pill))
         dc = bitmap = old = None
         try:
             dc = checked(g.CreateCompatibleDC(dst))
             bitmap = checked(g.CreateCompatibleBitmap(dst, WIDTH, HEIGHT))
             old = checked(g.SelectObject(dc, bitmap))
-            brush = g.GetStockObject(18)
-            g.SelectObject(dc, brush)
-            g.SelectObject(dc, g.GetStockObject(8))  # NULL_PEN
-            g.SetDCBrushColor(dc, KEY)
-            u.FillRect(dc, C.byref(W.RECT(0, 0, WIDTH, HEIGHT)), brush)
-            g.SetDCBrushColor(dc, 0x30241E)
-            g.RoundRect(dc, 0, 0, WIDTH, HEIGHT, HEIGHT, HEIGHT)
-            g.SetBkMode(dc, 1)
-            g.SelectObject(dc, self.font)
-            g.SetTextColor(dc, 0x8787FF if self.error else 0xFFF9F6)
-            label = self.label
-            area = W.RECT(8, 0, WIDTH-8, HEIGHT)
-            if label == "Recording":
-                g.SetDCBrushColor(dc, 0x6562FF)
-                g.RoundRect(dc, 20, 15, 32, 27, 12, 12)
-                area = W.RECT(37, 0, 132, HEIGHT)
-                level = self.controller.ring.level
-                for i in range(10):
-                    x = 145 + i*7
-                    h = 4 + i
-                    g.SetDCBrushColor(dc, 0xCCE85C if level*10 > i else 0x584A40)
-                    g.RoundRect(dc, x, 21-h, x+5, 21+h, 4, 4)
-            elif label == "Transcribing":
-                label += "."*(1+int(time.monotonic()*4)%3)
-            u.DrawTextW(dc, label, -1, C.byref(area), 0x825)  # centered single line, no prefix
+            self._paint(dc, time.monotonic())
             checked(g.BitBlt(dst, 0, 0, WIDTH, HEIGHT, dc, 0, 0, 0xCC0020))
         finally:
             if old:
@@ -244,6 +286,47 @@ class Desktop:
             if dc:
                 g.DeleteDC(dc)
             u.ReleaseDC(self.pill, dst)
+
+    def _paint(self, dc, now):
+        brush = g.GetStockObject(18)
+        g.SelectObject(dc, brush)
+        g.SelectObject(dc, g.GetStockObject(8))  # NULL_PEN
+        g.SetDCBrushColor(dc, KEY)
+        u.FillRect(dc, C.byref(W.RECT(0, 0, WIDTH, HEIGHT)), brush)
+
+        def shape(color, x, y, w, h, diameter=30):
+            g.SetDCBrushColor(dc, color)
+            if min(w, h) <= 4 or diameter == 1:
+                u.FillRect(dc, C.byref(W.RECT(x, y, x+w, y+h)), brush)
+            else:
+                radius = min(diameter, w, h)
+                g.RoundRect(dc, x, y, x+w+1, y+h+1, radius, radius)
+
+        cyan, violet, coral = 0xF5DF48, 0xFF87B7, 0x938BFF
+        shape(0x6960AC if self.error else 0xA36849, 0, 0, WIDTH, HEIGHT, HEIGHT)
+        shape(0x2B192D if self.error else 0x321B10, 1, 1, WIDTH-2, HEIGHT-2, HEIGHT-2)
+        left, right = 42, WIDTH-12
+        if self.error:
+            left, right = 37, WIDTH-7
+            shape(coral, 8, 8, 26, 26)
+            shape(0x28142A, 19, 13, 4, 10)
+            shape(0x28142A, 19, 26, 4, 4)
+        elif self.label in ("Ready", "Done"):
+            shape(0x623620, 7, 7, 28, 28)
+            for i in range(5):
+                shape(cyan, 13+i, 20+i, 3, 3)
+            for i in range(10):
+                shape(cyan, 17+i, 24-i, 3, 3)
+            right = WIDTH-32
+        else:
+            shape(0x603727, 8, 8, 26, 26)
+            for i, height in enumerate((8, 16, 11)):
+                shape((cyan, 0xFFFFFF, violet)[i], 14+i*5, 21-height//2, 3, height)
+        g.SetBkMode(dc, 1)
+        g.SelectObject(dc, self.font)
+        g.SetTextColor(dc, 0xD5D2FF if self.error else 0xFFF9F6)
+        area = W.RECT(left, 0, right, HEIGHT)
+        u.DrawTextW(dc, self.label, -1, C.byref(area), 0x8825)  # centered, ellipsis
 
     def _menu(self):
         menu = checked(u.CreatePopupMenu())
@@ -290,7 +373,7 @@ class Desktop:
                 else:
                     return u.DefWindowProcW(hwnd, msg, w, l)
                 return 0
-            if msg == 0x84 and hwnd == self.pill:
+            if msg == 0x84 and hwnd in (self.pill, self.orb):
                 return -1  # HTTRANSPARENT
             return u.DefWindowProcW(hwnd, msg, w, l)
         except Exception:

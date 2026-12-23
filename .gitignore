@@ -1,6 +1,7 @@
 .env
 .env.*
 *.dat
+!/orb.dat
 *.key
 *.log
 *.json

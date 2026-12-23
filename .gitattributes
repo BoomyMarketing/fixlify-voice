@@ -1,4 +1,5 @@
 *.py -text
+orb.dat binary
 *.md text eol=lf
 *.cmd text eol=crlf
 SHA256SUMS text eol=lf

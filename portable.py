@@ -13,7 +13,7 @@ WINDOWLESS = PYTHON.with_name("pythonw.exe")
 RUNTIME = (
     "capture/__init__.py", "controls/__init__.py", "controls/keyboard.py",
     "controls/output.py", "controls/win32.py", "engine.py", "fixlify_voice.py",
-    "shell.py", "voice.py",
+    "shell.py", "voice.py", "orb.dat",
 )
 
 
@@ -29,7 +29,7 @@ def verify():
         if not path.is_file() or path.resolve() != path or (
                 sha256(path.read_bytes()).hexdigest() + "  " + item not in manifest):
             raise SystemExit("Incomplete checkout. Check git status and restore the correct release.")
-    print("Verified 9 Windows runtime files and Python 3.11 x64.")
+    print("Verified 10 Windows runtime files and Python 3.11 x64.")
 
 
 def yes(prompt):

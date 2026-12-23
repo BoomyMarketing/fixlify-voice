@@ -1,10 +1,10 @@
 # Fixlify Voice
 
-Push-to-talk dictation for **Windows x64**. Use **Ctrl + Space** to speak into your editor. The app stays in the tray. This private development build uses CPython 3.11 and its standard library.
+Push-to-talk dictation for **Windows x64**. Use **Ctrl + Space** to speak into your editor. The app stays in the tray. This portable build uses CPython 3.11 and its standard library.
 
 ## First use
 
-1. Accept the GitHub invitation and sign in to Git with that account. In PowerShell, choose a permanent folder and run the following commands.
+1. In PowerShell, choose a permanent folder and run the following commands.
 
 ```powershell
 git clone https://github.com/BoomyMarketing/fixlify-voice.git
@@ -18,6 +18,10 @@ cd fixlify-voice
 
 **Costs and privacy.** The default microphone stays open while the app runs. Capture includes up to 300 ms before the press and 180 ms after release. By default, eligible audio goes to OpenAI after a hold ends. Each transcription can cost money. Cancellation cannot recall data already sent or reverse a charge. An optional split mode can upload before you release. Up to 20 transcripts are kept locally in plain text under `%APPDATA%\FixlifyVoice`. Audio retention is off by default. Avoid sensitive fields, shared clipboards and cloud-synced profile folders. Review that data separately before disposing of the computer.
 
+## Animated microphone
+
+Hold Ctrl + Space to see the animated orb. Its centre reacts to the input level. A separate animation runs while processing. If the previous design remains, quit the old tray instance and start this copy from its own folder. Keep orb.dat beside shell.py.
+
 ## Later updates
 
 Quit the app in the tray. Open PowerShell in this checkout and run the following commands. The key stays with your Windows account.
@@ -28,7 +32,7 @@ py -3.11 -I -B -S portable.py verify
 .\Start-Fixlify-Voice.cmd
 ```
 
-The verify command checks the interpreter and nine runtime files without opening the microphone, reading keys or contacting OpenAI. The included offline suite runs with `py -3.11 -B -S -W error -m unittest discover`. It uses generated audio, temporary files, fakes and loopback HTTP. This package has not been tested with your device or account.
+The verify command checks the interpreter and ten runtime files including orb.dat without opening the microphone, reading keys or contacting OpenAI. The included offline suite runs with `py -3.11 -B -S -W error -m unittest discover`. It uses generated audio, temporary files, fakes and loopback HTTP. This package has not been tested with your device or account.
 
 ## Troubleshooting
 
